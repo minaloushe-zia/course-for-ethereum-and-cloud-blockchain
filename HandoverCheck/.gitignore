@@ -1,0 +1,6 @@
+node_modules/
+.handovercheck/
+.env
+*.log
+__pycache__/
+playwright-report/

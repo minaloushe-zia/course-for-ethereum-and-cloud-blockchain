@@ -1,0 +1,19 @@
+{
+  "name": "handovercheck",
+  "version": "1.0.0",
+  "description": "Vehicle handover inspection and joint sign-off",
+  "scripts": {
+    "demo": "node src/server.cjs",
+    "start": "node src/server.cjs",
+    "test": "node --test",
+    "deploy": "node scripts/deploy.cjs"
+  },
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "commonjs",
+  "dependencies": {
+    "ethers": "5.8.0",
+    "ganache": "7.9.1",
+    "solc": "0.5.1"
+  }
+}
