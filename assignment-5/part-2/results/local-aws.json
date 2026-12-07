@@ -1,0 +1,25 @@
+{
+  "executionEnvironment": "Local Node.js request handler and Ganache using the AWS configuration.",
+  "node": "v25.7.0",
+  "capturedAt": "2026-12-04T16:28:39.021Z",
+  "profile": "AWS EC2",
+  "chainId": 31338,
+  "contract": {
+    "chainId": 31338,
+    "address": "0xec1f0DAC5B2C1D9930Db9df1D5c18020c8E46790",
+    "transactionHash": "0xc55f96c8933c067806caea3c2a27bae726bd2589ccbb506fa9fe67f4d06e3e7c",
+    "block": 1
+  },
+  "round": 1,
+  "acceptedBets": 100,
+  "winningNumber": 7,
+  "winningAccounts": 10,
+  "awardedTestEthPerWinner": "0.001",
+  "carryoverTestEth": "0.0",
+  "firstBet": "0x205e3e72120755f5f0a984bbe0bf9e9e415ba43735843f24c68b17791fc5a6c6",
+  "hundredthBet": "0x65fdb22b5a42e6e07df2ca86a8f37a53051eccdf50d4698f58471435f2776dbc",
+  "draw": "0x2c97d99e980a3552bbc6fdfe198c19e7b1a7d28ce630e36262878d8c54e53eb1",
+  "claimedPrize": "0xfcec7963bcd417e0f510997f1c8c4fbe2e4e32aaa934d3620c9f5267958c3fdc",
+  "nextRound": 2,
+  "duplicateClaimRejected": true
+}

@@ -1,0 +1,23 @@
+{
+  "capturedAt": "2026-12-06T10:26:08.956Z",
+  "profile": "AWS EC2",
+  "chainId": 31338,
+  "contract": {
+    "chainId": 31338,
+    "address": "0xec1f0DAC5B2C1D9930Db9df1D5c18020c8E46790",
+    "transactionHash": "0xc55f96c8933c067806caea3c2a27bae726bd2589ccbb506fa9fe67f4d06e3e7c",
+    "block": 1
+  },
+  "round": 1,
+  "acceptedBets": 100,
+  "winningNumber": 2,
+  "winningAccounts": 10,
+  "awardedTestEthPerWinner": "0.001",
+  "carryoverTestEth": "0.0",
+  "firstBet": "0x205e3e72120755f5f0a984bbe0bf9e9e415ba43735843f24c68b17791fc5a6c6",
+  "hundredthBet": "0x65fdb22b5a42e6e07df2ca86a8f37a53051eccdf50d4698f58471435f2776dbc",
+  "draw": "0xc2e763284eae785200af2927ef028ba59486ba5ff66328be1ee1edd0a9107f09",
+  "claimedPrize": "0x2c5c357b7f662249844be56e1a1b929a66701c2483bae684da670f4908fa9a44",
+  "nextRound": 2,
+  "duplicateClaimRejected": true
+}
