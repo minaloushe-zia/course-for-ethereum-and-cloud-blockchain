@@ -1,3 +1,4 @@
+const { timing, schedule, compare } = require("./review.cjs");
 const http = require("node:http");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -139,8 +140,12 @@ async function start(options = {}) {
         await Promise.all(Object.entries(parties).map(async ([role, address]) => {
             const value = await contract.getInspection(id, address, { blockTag });
             const manifest = value.digest === zero ? null : await manifestCheck(value.digest);
+            const m = manifest?.manifest;
+            if (m && (m.kind !== "inspection" || m.role !== role || m.caseId !== id || m.author !== address ||
+                m.chainId !== chainId || m.contract !== contract.address || m.condition !== conditionNames[Number(value.condition)])) manifest.status = "changed";
             inspections[role] = { digest: value.digest, condition: Number(value.condition),
-                notes: manifest?.manifest?.notes || "", status: manifest?.status,
+                notes: m?.notes || "", timing: m?.timing, vehicle: m?.vehicle,
+                photo: manifest?.status === "match" ? m.photos[0] : undefined, status: manifest?.status,
                 document: manifest?.assets.find(asset => asset.extension === "html" && asset.status === "match")?.sha256 };
         }));
         const version = item.activeVersion.toNumber();
@@ -164,7 +169,8 @@ async function start(options = {}) {
                     transaction: log.transactionHash, block: log.blockNumber };
             }).filter(event => allowedEvents.has(event.action));
         }
-        return { id, parties, inspections, reports, version, closed: item.closed,
+        const review = includeHistory && version ? (await manifestCheck(reports.at(-1).digest)).manifest?.review : null;
+        return { id, parties, inspections, reports, review, version, closed: item.closed,
             disagreement: !!(inspections.carrier.condition && inspections.dealer.condition &&
                 inspections.carrier.condition !== inspections.dealer.condition), history };
     }
@@ -188,8 +194,15 @@ async function start(options = {}) {
         if (pinned && report.digest !== pinned) fail("This QR does not match the report on this deployment.", 409);
         const checked = await manifestCheck(report.digest);
         const manifest = checked.manifest;
+        if (checked.status !== "match") return { state, report, ...checked };
+        if (["carrier","dealer"].some(role => state.inspections[role].status === "missing"))
+            return { state, report, status:"missing", assets:[], reason:"Source inspection unavailable" };
         if (manifest && (manifest.caseId !== id || manifest.version !== version ||
-            manifest.chainId !== chainId || manifest.contract !== contract.address || manifest.kind !== "final")) {
+            manifest.chainId !== chainId || manifest.contract !== contract.address || manifest.kind !== "final" ||
+            manifest.previous !== (state.reports[version-2]?.digest || null) ||
+            !["dealer","carrier"].every(role => manifest.sourceInspections?.[role] === state.inspections[role].digest &&
+                manifest.vehicle === state.inspections[role].vehicle && state.inspections[role].status === "match") ||
+            JSON.stringify(manifest.photos) !== JSON.stringify([state.inspections.carrier.photo,state.inspections.dealer.photo].filter(Boolean)))) {
             return { state, report, status: "changed", assets: [] };
         }
         return { state, report, ...checked };
@@ -213,7 +226,7 @@ async function start(options = {}) {
                 }
                 photos.push({ label: role + " photo", sha256, extension });
             }
-            const hash = await store.addDocument({ ...generic, kind: "inspection",
+            const hash = await store.addDocument({ ...generic, kind: "inspection", timing: timing(role,data),
                 vehicle: asText(data.vehicle, 32, "Vehicle reference"), condition: conditionNames[data.condition], photos });
             return { method: actionNames.inspect, args: [id, data.condition, hash], digest: hash };
         }
@@ -222,10 +235,14 @@ async function start(options = {}) {
         const carrier = state.inspections.carrier.digest;
         const dealer = state.inspections.dealer.digest;
         const records = await Promise.all([manifestCheck(carrier), manifestCheck(dealer)]);
+        if (Object.values(state.inspections).some(row => row.status !== "match")) fail("Inspection identity or integrity mismatch.");
         if (records.some(record => record.status !== "match")) fail("Verify both inspection packages before proposing a report.");
         if (records[0].manifest.vehicle !== records[1].manifest.vehicle) fail("Vehicle references differ. Start a new case with a common vehicle reference.");
         const version = state.version + 1;
-        const hash = await store.addDocument({ ...generic, kind: "final", vehicle: records[0].manifest.vehicle,
+        const [a,b] = records.map(r => r.manifest);
+        const review = {carrier:a.timing, dealer:b.timing, schedule:schedule(a.timing,b.timing),
+            comparison:await compare(store,a.photos[0],b.photos[0])};
+        const hash = await store.addDocument({ ...generic, kind: "final", review, vehicle: records[0].manifest.vehicle,
             version, previous: state.reports.at(-1)?.digest || null, condition: "Joint intake observations",
             sourceInspections: { carrier, dealer }, photos: records.flatMap(record => record.manifest.photos) });
         return { method: actionNames.propose, args: [id, version, hash], digest: hash };
@@ -236,6 +253,7 @@ async function start(options = {}) {
         "/verify": ["public/index.html", "text/html; charset=utf-8"],
         "/app.js": ["public/app.js", "text/javascript; charset=utf-8"],
         "/style.css": ["public/style.css", "text/css; charset=utf-8"],
+        "/baseline.png": ["public/baseline.png", "image/png"],
         "/sample.png": ["public/sample.png", "image/png"]
     };
     const vendor = path.join(path.dirname(require.resolve("ethers/package.json")), "dist/ethers.umd.min.js");
@@ -284,6 +302,11 @@ async function start(options = {}) {
                     const data = await readJson(req);
                     const signer = chain.addresses[data.account];
                     if (!signer || !["openHandover", ...Object.values(actionNames)].includes(data.method) || !Array.isArray(data.args)) fail("Invalid demo transaction.");
+                    if (data.method === "approveFinalReport") {
+                        const [id,v,digest] = data.args;
+                        const proof = await verifyReport(id,Number(v),null);
+                        if (proof.status !== "match") fail("Approval blocked. Recheck source records and files.",409);
+                    }
                     const tx = await contract.connect(chain.provider.getSigner(signer))[data.method](...data.args);
                     const receipt = await tx.wait();
                     return json(res, { transaction: receipt.transactionHash, gasUsed: receipt.gasUsed.toString() });

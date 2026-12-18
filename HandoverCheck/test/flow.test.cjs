@@ -62,14 +62,16 @@ test("handover uses real EVM receipts, immutable report versions, and QR/evidenc
     const caseRoute = "/verify?case=" + id;
     assert.equal((await callHttp(base() + caseRoute)).status, 200);
 
-    const carrier = await prepare(0, { action: "inspect", vehicle: "DEMO-VIN-001", condition: 1, notes: "No damage observed." });
+    const before = await api("/api/photo",await fs.readFile(path.join(__dirname,"../public/baseline.png")));
+    const now = Date.now();
+    const carrier = await prepare(0, { action: "inspect", vehicle: "DEMO-VIN-001", condition: 1, photo:before, deviceTime:now, eventTime:new Date(now-1200000).toISOString(), notes: "No damage observed." });
     await tx(2, carrier.method, carrier.args, 400);
     await record("carrier inspection", 0, carrier.method, carrier.args);
     await tx(0, carrier.method, carrier.args, 400);
     const sample = await fs.readFile(path.join(__dirname, "../public/sample.png"));
     const photo = await api("/api/photo", sample);
     assert.equal(photo.sha256, digest(sample));
-    const dealer = await prepare(1, { action: "inspect", vehicle: "DEMO-VIN-001", condition: 2,
+    const dealer = await prepare(1, { action: "inspect", vehicle: "DEMO-VIN-001", condition: 2, deviceTime:Date.now(), eventTime:new Date(now-300000).toISOString(),
         notes: "Left front door scratch.", photo });
     await record("dealer inspection", 1, dealer.method, dealer.args);
     const initial = await read();
@@ -84,6 +86,14 @@ test("handover uses real EVM receipts, immutable report versions, and QR/evidenc
     assert.equal(oldProof.manifest.version, 1);
     const firstDoc = await callHttp(base() + "/files/" + oldProof.manifest.documentSha256 + ".html");
     assert.match(await firstDoc.text(), /Document v1/);
+    assert.match(oldProof.manifest.review.comparison,/Possible new scratch/);
+    assert.equal(oldProof.manifest.review.schedule,"Reported late by 15 min");
+    const src = server.store.file(initial.inspections.carrier.document,"html");
+    const backup = await fs.readFile(src);
+    await fs.unlink(src);
+    assert.equal((await verify(1)).status,"missing");
+    await tx(0,"approveFinalReport",[id,1,v1.digest],409);
+    await fs.writeFile(src,backup);
     const approve1 = [id, 1, v1.digest];
     await tx(2, "approveFinalReport", approve1, 400);
     await record("carrier approves v1", 0, "approveFinalReport", approve1);

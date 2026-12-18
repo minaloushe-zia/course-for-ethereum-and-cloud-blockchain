@@ -22,7 +22,7 @@ if errorlevel 1 (
     if errorlevel 1 exit /b 1
   )
 )
-python -c "import reportlab" >nul 2>&1
+python -c "import reportlab, PIL" >nul 2>&1
 if errorlevel 1 (
   python -m pip install -r requirements.txt
   if errorlevel 1 exit /b 1
@@ -31,3 +31,4 @@ if errorlevel 1 (
 set "UWS_USE_FALLBACK=1"
 echo Open http://127.0.0.1:4173 after the server starts.
 call npm run demo
+

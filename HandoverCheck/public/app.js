@@ -41,6 +41,41 @@ function reportUrl(state, item) {
     return "/verify?" + query;
 }
 
+function reviewHtml(r) {
+    if (!r) return "";
+    return '<section class="review"><h3>Inspection review</h3><p><strong>'+safe(r.schedule)+'</strong></p>'+
+        '<p>Deadline (UTC) '+safe(r.carrier?.deadline || "unknown")+'<br>Reported intake (UTC) '+safe(r.dealer?.intake || "unknown")+'</p>'+
+        '<p>Device minus server (approx.) · Carrier '+safe(r.carrier?.skew ?? "unknown")+' s · Dealer '+safe(r.dealer?.skew ?? "unknown")+' s</p>'+
+        '<h3>Experimental photo comparison</h3><p>'+safe(r.comparison)+'</p><small>Synthetic training data. Check the same vehicle and angle. Pixel area cannot establish severity or liability.</small></section>';
+}
+
+async function rehearsal() {
+    const id = ethers.utils.hexlify(ethers.utils.randomBytes(32));
+    const accounts = view.config.accounts;
+    await sendTransaction("openHandover", [id,accounts[1]],0);
+    const now = Date.now();
+    async function submit(account, fields) {
+        const job = await request("/api/prepare",{id,address:accounts[account], ...fields});
+        await sendTransaction(job.method,job.args,account);
+        return job.digest;
+    }
+    for (const account of [0,1]) {
+        const image = await fetch(account ? "/sample.png" : "/baseline.png");
+        if (!image.ok) throw Error("Sample image missing");
+        const photo = await request("/api/photo", await image.blob());
+        await submit(account,{action:"inspect",vehicle:"DEMO-VIN-001",condition:account+1,photo,
+            notes:account ? "Left front door scratch at intake." : "No damage observed.",
+            eventTime:new Date(now-(account ? 5 : 20)*60000).toISOString(),deviceTime:Date.now()});
+    }
+    const digest = await submit(0,{action:"propose",notes:"Dealer reported a scratch at intake."});
+    await sendTransaction("approveFinalReport",[id,1,digest],0);
+    view.demoIndex=1;
+    view.account=accounts[1];
+    sessionStorage.setItem("handovercheck.wallet","1");
+    await loadCase(id);
+    status("Fictional case ready. Review the images and propose v2 as the dealer.");
+}
+
 function render() {
     const { config, state } = view;
     const role = state && (equal(view.account, state.parties.carrier) ? "carrier" :
@@ -50,7 +85,7 @@ function render() {
         '<button id="connect" type="button">Connect wallet</button><span class="case-reference">' + safe(short(view.account)) + '</span>';
     app.innerHTML = '<section class="hero"><h1>Vehicle handover</h1><p>Compare the carrier’s and dealer’s inspections, then sign the same intake report.</p></section>' +
         '<div class="toolbar"><div>' + selector + '</div><form id="lookup"><input name="case" aria-label="Handover case ID" placeholder="Paste a handover case ID" required><button class="secondary">Open case</button></form>' +
-        (config.demo ? '<button class="secondary" id="new-demo">New demo case</button>' : '') + '</div>' +
+        (config.demo ? '<button class="secondary" id="new-demo">New demo case</button><button id="rehearse">Start live demo</button>' : '') + '</div>' +
         (state ? renderCase(state, role) : renderCreate());
     if (config.demo) document.getElementById("account").value = String(view.demoIndex);
 
@@ -65,6 +100,7 @@ function render() {
         event.preventDefault();
         task(() => loadCase(new FormData(event.currentTarget).get("case").trim()));
     });
+    on("rehearse","click",()=>task(rehearsal));
     on("new-demo", "click", () => task(async () => {
         const id = ethers.utils.hexlify(ethers.utils.randomBytes(32));
         await sendTransaction("openHandover", [id, config.accounts[1]], 0);
@@ -89,7 +125,8 @@ function render() {
         form.elements.condition.value = role === "carrier" ? "1" : "2";
         form.elements.notes.value = role === "carrier" ? "No damage observed during the carrier's visual inspection." :
             "A surface scratch was observed on the left front door at dealer intake.";
-        form.dataset.sample = role === "dealer" ? "yes" : "";
+        form.dataset.sample = role === "dealer" ? "/sample.png" : "/baseline.png";
+        form.elements.eventTime.value = new Date(Date.now()-(role==="carrier"?20:5)*60000).toISOString().slice(0,16);
         status(role === "dealer" ? "Sample scratch illustration attached. Submit to sign." : "Sample carrier inspection filled in.");
     });
     on("inspection", "submit", event => {
@@ -100,9 +137,9 @@ function render() {
         task(async () => {
             const picked = data.get("photo");
             const blob = picked?.size ? picked : sample ?
-                await (await fetch("/sample.png")).blob() : null;
+                await (await fetch(sample)).blob() : null;
             const photo = blob ? await request("/api/photo", blob) : null;
-            await prepareAndSend({ action: "inspect", condition: Number(data.get("condition")), vehicle: data.get("vehicle"), notes: data.get("notes"), photo });
+            await prepareAndSend({ action: "inspect", deviceTime:Date.now(), eventTime:data.get("eventTime") ? new Date(data.get("eventTime")+"Z").toISOString() : null, condition: Number(data.get("condition")), vehicle: data.get("vehicle"), notes: data.get("notes"), photo });
         });
     });
     on("propose", "submit", event => {
@@ -127,6 +164,7 @@ function renderCase(state, role) {
         const title = key === "carrier" ? "Carrier" : "Dealer";
         return '<article class="observation"><h3>' + title + '</h3>' +
             '<p><strong>' + safe(conditionNames[item.condition]) + '</strong></p>' +
+            (item.photo ? '<a href="'+fileUrl(item.photo.sha256,item.photo.extension)+'" target="_blank" rel="noopener"><img class="paired" src="'+fileUrl(item.photo.sha256,item.photo.extension)+'" alt="'+title+' evidence"></a>' : '') +
             (item.notes ? '<p>' + safe(item.notes) + '</p>' : '') +
             (item.document ? '<p><a href="' + fileUrl(item.document, "html") + '" target="_blank" rel="noopener">Open inspection document</a></p>' : '') +
             (item.status ? '<p class="muted">Integrity: ' + safe(item.status) + '</p>' : '') +
@@ -134,6 +172,7 @@ function renderCase(state, role) {
     }).join("");
     const form = role && !state.closed && !state.inspections[role].condition ?
         '<form id="inspection" class="details"><h3>Submit inspection</h3><label>Vehicle reference<input name="vehicle" maxlength="32" required></label>' +
+        '<label>'+(role==="carrier"?"Agreed delivery deadline":"Actual intake as reported")+' (UTC)<input type="datetime-local" name="eventTime" required></label>' +
         '<label>Condition<select name="condition"><option value="1">No damage observed</option><option value="2">Scratch or damage observed</option></select></label>' +
         '<label>Observations<textarea name="notes" maxlength="1600" required></textarea></label>' +
         '<label>Evidence photo (PNG or JPEG, optional)<input name="photo" type="file" accept="image/png,image/jpeg"></label>' +
@@ -158,7 +197,7 @@ function renderCase(state, role) {
     return '<div class="layout"><section class="card"><div class="pill-row"><span class="status ' +
         (state.disagreement && !state.closed ? "warn" : "") + '">' + label +
         '</span></div><h2>Inspection comparison</h2><p class="case-reference">' + safe(state.id) +
-        '</p><div class="observations">' + inspections + '</div>' + form + '</section>' +
+        '</p><div class="observations">' + inspections + '</div>' + (Object.values(state.inspections).every(i=>i.status==="match") ? reviewHtml(state.review) : "") + form + '</section>' +
         '<div class="stack"><section class="card"><h2>Joint sign-off</h2><p>Both wallets must approve the same document. A replacement needs two new approvals.</p>' +
         (versions || '<p class="muted">No joint report has been proposed.</p>') + propose + '</section>' +
         '<section class="card"><h2>Audit history</h2>' + history + '</section></div></div>';
@@ -191,6 +230,7 @@ async function renderProof() {
         report.version + '</h1><p>' + (isActive ? state.closed ? "Signed off by both wallets" : "Active document awaiting sign-off" : "Superseded document") +
         '</p></section><div class="proof"><section class="card"><div class="pill-row"><span class="status ' +
         (proof.status === "match" ? "" : "bad") + '">Integrity: ' + safe(proof.status) + '</span></div>' +
+        (proof.status==="match" ? reviewHtml(manifest.review) : '<p>Approval blocked. Check the source inspections and report files.</p>') +
         '<h2>Report &amp; evidence</h2><p>' + safe(manifest?.notes || "Document contents are unavailable.") +
         '</p><p class="case-reference">On-chain SHA-256 ' + safe(report.digest) + '</p>' +
         (doc ? '<div class="actions"><a class="button secondary" href="' + fileUrl(doc.sha256, "html") +
@@ -222,6 +262,11 @@ async function renderProof() {
     });
     on("proof-connect", "click", () => task(async () => { await connectWallet(); await renderProof(); }));
     on("approve", "click", () => task(async () => {
+        const fresh = await request("/api/verify/"+state.id+"/"+report.version+"?digest="+report.digest);
+        if (fresh.status!=="match" || fresh.state.closed || fresh.state.version!==report.version) {
+            await renderProof();
+            throw Error("Approval blocked. Check the current version and source evidence.");
+        }
         await sendTransaction("approveFinalReport", [state.id, report.version, report.digest]);
         await renderProof();
     }));
@@ -236,12 +281,12 @@ async function loadCase(id) {
 
 async function task(action) {
     if (view.busy) return;
-    view.busy = true;
+    view.busy = true; app.inert = true; app.setAttribute("aria-busy","true");
     const controls = [...app.querySelectorAll("button, input, select, textarea")].filter(x => !x.disabled);
     controls.forEach(x => { x.disabled = true; });
     try { await action(); }
     catch (error) { status(error.reason || error.message); }
-    finally { view.busy = false; controls.forEach(x => { x.disabled = false; }); }
+    finally { app.inert = false; app.setAttribute("aria-busy","false"); view.busy = false; controls.forEach(x => { x.disabled = false; }); }
 }
 
 async function connectWallet() {
@@ -298,3 +343,4 @@ async function initialize() {
 initialize().catch(error => {
     app.innerHTML = '<section class="card"><h1>Unable to load</h1><p>' + safe(error.message) + '</p><a href="/">Open HandoverCheck</a></section>';
 }).finally(() => app.setAttribute("aria-busy", "false"));
+
