@@ -63,3 +63,15 @@ Choose **Start live demo** on the local home page for a new fictional case with 
 For manual cases enter UTC times. Keep the camera angle fixed and attach one PNG or JPEG per inspection. The optional local Python classifier compares aligned grayscale views using a small synthetic training set. An alert or absence of an alert requires human review. The changed pixel fraction is not a severity score. Time checks compare self-reports, and the approximate browser/server offset includes transport delay. No clock is adjusted. No compensation is calculated.
 
 The app checks source inspection identities, vehicle, condition, report ancestry and file integrity before signing. A direct external contract call cannot verify off-chain data. The December 8 EC2 trial used the earlier version with Ganache. The new checks have been tested locally only.
+
+## Group 6 final-review build
+
+Use **Start live demo**, read the paired images and the **Reported late by 15 min** result, and propose v2 with the inspector's classification and observations. Open the v2 verification link and approve with the dealer wallet. **Refresh chain status** retrieves the current approval state. Open the same link later under the carrier wallet to complete v2. Keep both QR links for the presentation: v1 preserves its original approval, and v2 records both approvals and their block times.
+
+For external wallets, the originating browser stores a pending approval reference by network, contract, case, version, and wallet. It checks the transaction receipt after a refresh. The other wallet uses the version link to read the state directly from the contract. If a wallet cancels or replaces its transaction and the node cannot find the original, first check the wallet. The interface can then clear that local reference. Use a separate browser profile for each demo wallet when rehearsing a delayed sign-off.
+
+Intake and deadline fields use UTC. The review displays Beijing time, separates reported arrival from server receipt and approval block times, and routes a large device offset, unusual upload delay, or late deadline registration to manual review. The photo assistant is limited to matched views. Reviewers confirm their own classification, and the manifest retains the selected classification and observations.
+
+For a cloud rehearsal, deploy to a course-approved chain, configure the web service with the corresponding deployment details above, and store evidence in a persistent directory. Record the deployment transaction, both v2 approvals, the public QR verification URL, and the code revision. The test suite exercises the local EVM. Collect separate results for each external environment.
+
+Run `python scripts/vision-pilot.py` to reproduce the 12 synthetic image checks and print the results as CSV.

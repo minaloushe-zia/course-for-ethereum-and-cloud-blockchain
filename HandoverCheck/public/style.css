@@ -48,3 +48,7 @@ form .actions{margin-top:12px}
 @media(max-width:760px){.layout,.proof{grid-template-columns:1fr}main{padding-top:20px}.hero,.card,.toolbar{padding:17px}.toolbar{align-items:flex-start}.proof .qr{margin:0}}
 @media(max-width:430px){.observations{grid-template-columns:1fr}}
 .paired{width:100%;display:block;margin:12px 0}.review{margin:18px 0;padding:16px;border-left:4px solid #087566;background:#f2f7f6;overflow-wrap:anywhere}.review p{margin:6px 0}.review h3:not(:first-child){margin-top:14px}.toolbar{flex-wrap:wrap}
+.time-grid { display: grid; grid-template-columns: minmax(9rem, 1fr) 1fr; gap: .45rem .75rem; margin: .75rem 0; }
+.time-grid dt { font-weight: 600; }
+.time-grid dd { margin: 0; font-variant-numeric: tabular-nums; }
+.transaction-tracking { border-inline-start: 3px solid currentColor; padding-inline-start: .75rem; margin-block: 1rem; }

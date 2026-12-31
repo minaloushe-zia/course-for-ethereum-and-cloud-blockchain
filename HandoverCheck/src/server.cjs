@@ -1,4 +1,4 @@
-const { timing, schedule, compare } = require("./review.cjs");
+const { timing, schedule, compare, panel } = require("./review.cjs");
 const http = require("node:http");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -14,6 +14,7 @@ const noAddress = ethers.constants.AddressZero;
 const conditionNames = { 1: "No damage observed", 2: "Scratch or damage observed" };
 const actionNames = { inspect: "submitInspection", propose: "proposeFinalReport", approve: "approveFinalReport" };
 const allowedEvents = new Set(["HandoverOpened", "InspectionSubmitted", "ReportProposed", "ReportApproved", "HandoverClosed"]);
+const visualDecisions = new Set(["No visible damage", "Normal wear", "Visible damage", "Further inspection required"]);
 const json = (res, value, status = 200) => send(res, Buffer.from(JSON.stringify(value)), "application/json; charset=utf-8", status);
 
 function send(res, value, type, status = 200) {
@@ -130,6 +131,22 @@ async function start(options = {}) {
     }
     const chainId = (await contract.provider.getNetwork()).chainId;
 
+    async function readLogs(topics, blockTag) {
+        const logs = [];
+        for (let from = firstBlock; from <= blockTag; from += 2000) {
+            logs.push(...await contract.provider.getLogs({
+                address: contract.address, topics, fromBlock: from, toBlock: Math.min(from + 1999, blockTag)
+            }));
+        }
+        return logs;
+    }
+
+    async function buildReview(carrier, dealer) {
+        const check = schedule(carrier.timing, dealer.timing);
+        return { carrier: carrier.timing, dealer: dealer.timing, schedule: check.label, scheduleReason: check.reason,
+            comparison: await compare(store, carrier.photo, dealer.photo) };
+    }
+
     async function getCase(id, includeHistory = false) {
         if (!validDigest(id) || id === zero) fail("Invalid handover ID.");
         const blockTag = Number(await contract.provider.send("eth_blockNumber", []));
@@ -154,23 +171,23 @@ async function start(options = {}) {
             return { version: index + 1, digest: row.digest, approvals: Number(row.approvals) };
         }));
         let history = [];
+        let review = null;
         if (includeHistory) {
             const topic = ethers.utils.hexZeroPad(id, 32);
-            let logs = [];
-            for (let from = firstBlock; from <= blockTag; from += 2000) {
-                logs = logs.concat(await contract.provider.getLogs({
-                    address: contract.address, topics: [null, topic], fromBlock: from, toBlock: Math.min(from + 1999, blockTag)
-                }));
-            }
+            const logs = await readLogs([null, topic], blockTag);
             history = logs.map(log => {
                 const event = contract.interface.parseLog(log);
                 return { action: event.name, actor: event.args.participant,
                     version: event.args.version?.toNumber(), digest: event.args.digest,
                     transaction: log.transactionHash, block: log.blockNumber };
             }).filter(event => allowedEvents.has(event.action));
+            if (version) review = (await manifestCheck(reports.at(-1).digest)).manifest?.review;
+            else if (Object.values(inspections).every(item => item.status === "match") &&
+                inspections.carrier.vehicle === inspections.dealer.vehicle) {
+                review = await buildReview(inspections.carrier, inspections.dealer);
+            }
         }
-        const review = includeHistory && version ? (await manifestCheck(reports.at(-1).digest)).manifest?.review : null;
-        return { id, parties, inspections, reports, review, version, closed: item.closed,
+        return { id, parties, inspections, reports, review, version, blockTag, closed: item.closed,
             disagreement: !!(inspections.carrier.condition && inspections.dealer.condition &&
                 inspections.carrier.condition !== inspections.dealer.condition), history };
     }
@@ -182,8 +199,7 @@ async function start(options = {}) {
         const assets = await Promise.all([
             { label: "Report document", sha256: manifest.documentSha256, extension: "html" }, ...manifest.photos
         ].map(async asset => ({ ...asset, status: (await store.check(asset.sha256, asset.extension)).status })));
-        const status = assets.some(asset => asset.status === "changed") ? "changed" :
-            assets.some(asset => asset.status === "missing") ? "missing" : "match";
+        const status = ["changed", "missing", "unavailable"].find(value => assets.some(asset => asset.status === value)) || "match";
         return { manifest, assets, status };
     }
 
@@ -195,6 +211,8 @@ async function start(options = {}) {
         const checked = await manifestCheck(report.digest);
         const manifest = checked.manifest;
         if (checked.status !== "match") return { state, report, ...checked };
+        if (Object.values(state.inspections).some(item => item.status === "unavailable"))
+            return { state, report, status: "unavailable", assets: [], reason: "Source inspection temporarily unavailable" };
         if (["carrier","dealer"].some(role => state.inspections[role].status === "missing"))
             return { state, report, status:"missing", assets:[], reason:"Source inspection unavailable" };
         if (manifest && (manifest.caseId !== id || manifest.version !== version ||
@@ -206,6 +224,29 @@ async function start(options = {}) {
             return { state, report, status: "changed", assets: [] };
         }
         return { state, report, ...checked };
+    }
+
+    async function approvalHistory(id, version, blockTag) {
+        const filter = contract.filters.ReportApproved(id, version);
+        const logs = await readLogs(filter.topics, blockTag);
+        return Promise.all(logs.map(async log => {
+            const { participant } = contract.interface.parseLog(log).args;
+            const block = await contract.provider.getBlock(log.blockHash);
+            return { participant, transaction: log.transactionHash,
+                confirmedAt: block ? new Date(block.timestamp * 1000).toISOString() : null };
+        }));
+    }
+
+    async function transactionStatus(hash) {
+        const receipt = await contract.provider.getTransactionReceipt(hash);
+        if (receipt) {
+            if (receipt.to?.toLowerCase() !== contract.address.toLowerCase()) fail("Transaction is outside this deployment.", 404);
+            return { status: receipt.status === 1 ? "confirmed" : "failed" };
+        }
+        const transaction = await contract.provider.getTransaction(hash);
+        if (transaction && transaction.to?.toLowerCase() !== contract.address.toLowerCase())
+            fail("Transaction is outside this deployment.", 404);
+        return { status: transaction ? "pending" : "unknown" };
     }
 
     async function prepare(id, data) {
@@ -224,7 +265,8 @@ async function start(options = {}) {
                 if (!photoTypes[extension] || !validDigest(sha256) || (await store.check(sha256, extension)).status !== "match") {
                     fail("The selected photo is unavailable or changed.");
                 }
-                photos.push({ label: role + " photo", sha256, extension });
+                if (data.panel && data.panel !== panel) fail("Select a supported body panel.");
+                photos.push({ label: role + " photo", sha256, extension, panel: data.panel || undefined });
             }
             const hash = await store.addDocument({ ...generic, kind: "inspection", timing: timing(role,data),
                 vehicle: asText(data.vehicle, 32, "Vehicle reference"), condition: conditionNames[data.condition], photos });
@@ -239,9 +281,10 @@ async function start(options = {}) {
         if (records.some(record => record.status !== "match")) fail("Verify both inspection packages before proposing a report.");
         if (records[0].manifest.vehicle !== records[1].manifest.vehicle) fail("Vehicle references differ. Start a new case with a common vehicle reference.");
         const version = state.version + 1;
-        const [a,b] = records.map(r => r.manifest);
-        const review = {carrier:a.timing, dealer:b.timing, schedule:schedule(a.timing,b.timing),
-            comparison:await compare(store,a.photos[0],b.photos[0])};
+        const visualDecision = data.visualDecision;
+        if (visualDecision && !visualDecisions.has(visualDecision)) fail("Select a valid inspector finding.");
+        const review = await buildReview(state.inspections.carrier, state.inspections.dealer);
+        if (visualDecision) review.visualDecision = visualDecision;
         const hash = await store.addDocument({ ...generic, kind: "final", review, vehicle: records[0].manifest.vehicle,
             version, previous: state.reports.at(-1)?.digest || null, condition: "Joint intake observations",
             sourceInspections: { carrier, dealer }, photos: records.flatMap(record => record.manifest.photos) });
@@ -275,11 +318,18 @@ async function start(options = {}) {
                 const match = route.match(/^\/api\/case\/(0x[0-9a-f]{64})$/);
                 if (match) return json(res, await getCase(match[1], true));
                 const check = route.match(/^\/api\/verify\/(0x[0-9a-f]{64})\/([1-9]\d{0,7})$/);
-                if (check) return json(res, await verifyReport(check[1], Number(check[2]), url.searchParams.get("digest")));
+                if (check) {
+                    const version = Number(check[2]);
+                    const proof = await verifyReport(check[1], version, url.searchParams.get("digest"));
+                    const approvals = await approvalHistory(check[1], version, proof.state.blockTag);
+                    return json(res, { ...proof, approvals });
+                }
+                const lookup = route.match(/^\/api\/transaction\/(0x[0-9a-f]{64})$/);
+                if (lookup) return json(res, await transactionStatus(lookup[1]));
                 const doc = route.match(/^\/files\/(0x[0-9a-f]{64})\.(html|png|jpg)$/);
                 if (doc) {
                     const { status, bytes } = await store.check(doc[1], doc[2]);
-                    if (status !== "match") fail("File integrity: " + status, status === "missing" ? 404 : 409);
+                    if (status !== "match") fail("File integrity: " + status, { missing: 404, changed: 409, unavailable: 503 }[status]);
                     if (url.searchParams.has("download")) res.setHeader("Content-Disposition", 'attachment; filename="handovercheck-' + doc[1].slice(2, 14) + "." + doc[2] + '"');
                     return send(res, bytes, doc[2] === "html" ? "text/html; charset=utf-8" : photoTypes[doc[2]]);
                 }
@@ -308,6 +358,8 @@ async function start(options = {}) {
                         if (proof.status !== "match") fail("Approval blocked. Recheck source records and files.",409);
                     }
                     const tx = await contract.connect(chain.provider.getSigner(signer))[data.method](...data.args);
+                    if (data.broadcastOnly === true && data.method === "approveFinalReport")
+                        return json(res, { transaction: tx.hash });
                     const receipt = await tx.wait();
                     return json(res, { transaction: receipt.transactionHash, gasUsed: receipt.gasUsed.toString() });
                 }

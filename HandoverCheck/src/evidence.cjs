@@ -46,7 +46,12 @@ class EvidenceStore {
     }
 
     async check(hash, extension) {
-        const bytes = await this.get(hash, extension);
+        let bytes;
+        try { bytes = await this.get(hash, extension); }
+        catch (error) {
+            if (["EACCES", "EBUSY", "EIO", "EPERM", "ESTALE"].includes(error.code)) return { status: "unavailable" };
+            throw error;
+        }
         return { bytes, status: !bytes ? "missing" : digest(bytes) === hash ? "match" : "changed" };
     }
 
@@ -69,6 +74,9 @@ function reportHtml(data) {
     const isFinal = data.kind === "final";
     const heading = isFinal ? "Joint Handover Report" : "Vehicle Inspection Report";
     const title = isFinal ? "Document v" + data.version : data.role + " inspection";
+    const comparison = data.review?.comparison;
+    const visualSummary = typeof comparison === "string" ? comparison :
+        [comparison?.label, comparison?.panel, comparison?.region, comparison?.reason].filter(Boolean).join(" · ");
     const fields = [
         ["Case ID", data.caseId],
         ["Vehicle reference", data.vehicle || "See input inspection records"],
@@ -77,15 +85,20 @@ function reportHtml(data) {
         ["Agreed deadline (UTC)", data.timing?.deadline || data.review?.carrier?.deadline],
         ["Reported intake (UTC)", data.timing?.intake || data.review?.dealer?.intake],
         ["Server receipt (UTC)", data.timing?.received],
+        ["Carrier inspection received (UTC)", data.review?.carrier?.received],
+        ["Dealer inspection received (UTC)", data.review?.dealer?.received],
         ["Device minus server, seconds (approx.)", data.timing?.skew?.toString()],
         ["Schedule check", data.review?.schedule],
-        ["Photo comparison (experimental, confirm manually)", data.review?.comparison],
+        ["Timing review reason", data.review?.scheduleReason],
+        ["Photo comparison (experimental, confirm manually)", visualSummary],
+        ["Inspector's confirmed classification", data.review?.visualDecision],
         ["Observations / agreed statement", data.notes],
         ["Revised from", data.previous],
         ["Carrier inspection package", data.sourceInspections?.carrier],
         ["Dealer inspection package", data.sourceInspections?.dealer]
     ].filter(([, value]) => value);
-    const pictures = data.photos.map(photo => "<li>" + text(photo.label) + " · SHA-256 <code>" + text(photo.sha256) + "</code></li>").join("");
+    const pictures = data.photos.map(photo => "<li>" + text(photo.label) +
+        (photo.panel ? " · " + text(photo.panel) : "") + " · SHA-256 <code>" + text(photo.sha256) + "</code></li>").join("");
     return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>' +
         text(heading + " " + title) + '</title><style>body{font:16px system-ui;color:#162333;margin:6vh auto;padding:0 24px;max-width:760px}dt{font-weight:700;margin-top:16px}dd{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}code{overflow-wrap:anywhere}small{color:#415468}</style>' +
         "<body><small>HANDOVERCHECK / INSPECTION RECORDS</small><h1>" + heading + "</h1><h2>" + text(title) + "</h2><dl>" +
